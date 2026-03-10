@@ -219,7 +219,7 @@ def _split_section(text: str, section: str, paper: Dict, start_idx: int) -> List
 
 
 def _abstract_chunk(paper: Dict, idx: int) -> Dict:
-    text = f"Title: {paper.get('title', '')}\n\n" f"Abstract: {paper.get('abstract', '')}"
+    text = f"Title: {paper.get('title', '')}\n\nAbstract: {paper.get('abstract', '')}"
     return {
         **_meta(paper),
         "chunk_text": text,

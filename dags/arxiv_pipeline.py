@@ -197,7 +197,7 @@ with DAG(
 
 Date: {run_date}
 Total papers: {len(papers)}
-Hot techniques today: {', '.join(top_techniques)}
+Hot techniques today: {", ".join(top_techniques)}
 
 Top papers:
 {summaries}

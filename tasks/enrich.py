@@ -35,7 +35,7 @@ OLLAMA_URL = f"http://{OLLAMA_HOST}:{OLLAMA_PORT}"
 def enrich_papers(papers: List[Dict], **context) -> List[Dict]:
     enriched = []
     for i, paper in enumerate(papers):
-        log.info(f"[{i+1}/{len(papers)}] Enriching {paper['arxiv_id']}")
+        log.info(f"[{i + 1}/{len(papers)}] Enriching {paper['arxiv_id']}")
         try:
             meta = _enrich_single(paper)
             enriched.append({**paper, **meta})
@@ -49,9 +49,7 @@ def _enrich_single(paper: Dict) -> Dict:
     # Use abstract + first 500 chars of methodology (if available)
     method_excerpt = paper.get("sections", {}).get("methodology", "")[:500]
     context_text = (
-        f"Title: {paper.get('title', '')}\n"
-        f"Abstract: {paper.get('abstract', '')}\n"
-        f"Methodology excerpt: {method_excerpt}"
+        f"Title: {paper.get('title', '')}\nAbstract: {paper.get('abstract', '')}\nMethodology excerpt: {method_excerpt}"
     )
 
     # Minimal prompt — 1.5b models need short, clear instructions
@@ -96,7 +94,7 @@ def _call_ollama(prompt: str, retries: int = 3) -> str:
         except Exception as e:
             if attempt == 2:
                 raise
-            log.warning(f"Ollama attempt {attempt+1} failed: {e}")
+            log.warning(f"Ollama attempt {attempt + 1} failed: {e}")
             time.sleep(10)
     return "{}"
 

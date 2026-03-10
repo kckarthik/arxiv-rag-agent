@@ -129,7 +129,7 @@ def download_and_parse(papers: List[Dict], **context) -> List[Dict]:
     """Entry point called by Airflow task."""
     enriched = []
     for i, paper in enumerate(papers):
-        log.info(f"[{i+1}/{len(papers)}] Parsing {paper['arxiv_id']}")
+        log.info(f"[{i + 1}/{len(papers)}] Parsing {paper['arxiv_id']}")
         try:
             parsed = _process(paper)
             enriched.append({**paper, **parsed})
@@ -247,7 +247,7 @@ def _parse_pymupdf(tmp: str) -> Dict:
         text = page.get_text("text")
         if len(text.strip()) < 50:
             # Scanned page — render to image and OCR
-            log.info(f"  Page {page_no+1} appears scanned → EasyOCR")
+            log.info(f"  Page {page_no + 1} appears scanned → EasyOCR")
             text = _ocr_page(page)
         pages.append(text)
     doc.close()

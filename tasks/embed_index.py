@@ -96,11 +96,11 @@ def _batch_embed(chunks: List[Dict], model: SentenceTransformer) -> List[Dict]:
                 embedded.append({**chunk, "embedding": vec.tolist()})
 
         except Exception as e:
-            log.error(f"Embedding batch {i//BATCH_SIZE + 1} failed: {e}")
+            log.error(f"Embedding batch {i // BATCH_SIZE + 1} failed: {e}")
             for chunk in batch:
                 embedded.append({**chunk, "embedding": None})
 
-        log.info(f"  Embedded batch {i//BATCH_SIZE + 1}/{(len(chunks)-1)//BATCH_SIZE + 1}")
+        log.info(f"  Embedded batch {i // BATCH_SIZE + 1}/{(len(chunks) - 1) // BATCH_SIZE + 1}")
 
     return embedded
 

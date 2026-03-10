@@ -248,7 +248,7 @@ User question: {question}
 Available tools:
 {tools_list}
 
-Already used: {', '.join(used) if used else 'none'}
+Already used: {", ".join(used) if used else "none"}
 Step: {step + 1} of {MAX_REACT_STEPS}
 
 Reply with ONLY the tool name. Nothing else."""
@@ -602,7 +602,7 @@ def _synthesise(
     # Build context block
     context_block = "\n\n---\n\n".join(
         [
-            f"[Source {i+1}] {c.get('title', 'Unknown')} ({c.get('arxiv_id', '')})\n"
+            f"[Source {i + 1}] {c.get('title', 'Unknown')} ({c.get('arxiv_id', '')})\n"
             f"Section: {c.get('section', '')}\n"
             f"Techniques: {', '.join(c.get('key_techniques', []))}\n"
             f"{c.get('chunk_text', '')[:600]}"
@@ -736,7 +736,7 @@ Question: {question}
 
 Answer: {answer[:600]}
 
-Sources used: {', '.join(source_titles)}
+Sources used: {", ".join(source_titles)}
 
 JSON:
 {{
