@@ -16,20 +16,20 @@ Indexing:
   Safe to re-run — idempotent
 """
 
-import os
 import logging
-from typing import List, Dict, Any, Tuple
+import os
+from typing import Any, Dict, List, Tuple
 
 from opensearchpy import OpenSearch, helpers
 from sentence_transformers import SentenceTransformer
 
 log = logging.getLogger(__name__)
 
-OPENSEARCH_HOST  = os.getenv("OPENSEARCH_HOST", "opensearch")
-OPENSEARCH_PORT  = int(os.getenv("OPENSEARCH_PORT", "9200"))
+OPENSEARCH_HOST = os.getenv("OPENSEARCH_HOST", "opensearch")
+OPENSEARCH_PORT = int(os.getenv("OPENSEARCH_PORT", "9200"))
 OPENSEARCH_INDEX = os.getenv("OPENSEARCH_INDEX", "arxiv_papers")
-EMBED_MODEL      = os.getenv("EMBED_MODEL", "nomic-ai/nomic-embed-text-v1")
-BATCH_SIZE       = 32
+EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-ai/nomic-embed-text-v1")
+BATCH_SIZE = 32
 
 # Load once — reused across all batches in this task run
 _embed_model: SentenceTransformer = None
@@ -59,7 +59,7 @@ def embed_and_index(chunks: List[Dict], **context) -> Dict[str, int]:
         log.warning("No chunks to embed.")
         return {"indexed": 0, "failed": 0}
 
-    model  = _get_model()
+    model = _get_model()
     client = _os_client()
 
     log.info(f"Embedding {len(chunks)} chunks in batches of {BATCH_SIZE}...")
@@ -83,17 +83,14 @@ def _batch_embed(chunks: List[Dict], model: SentenceTransformer) -> List[Dict]:
 
     for i in range(0, len(chunks), BATCH_SIZE):
         batch = chunks[i : i + BATCH_SIZE]
-        texts = [
-            c['chunk_text'][:2048]
-            for c in batch
-        ]
+        texts = [c["chunk_text"][:2048] for c in batch]
 
         try:
             vectors = model.encode(
                 texts,
                 batch_size=BATCH_SIZE,
                 show_progress_bar=False,
-                normalize_embeddings=True,   # cosine sim needs normalised vectors
+                normalize_embeddings=True,  # cosine sim needs normalised vectors
             )
             for chunk, vec in zip(batch, vectors):
                 embedded.append({**chunk, "embedding": vec.tolist()})
@@ -108,9 +105,7 @@ def _batch_embed(chunks: List[Dict], model: SentenceTransformer) -> List[Dict]:
     return embedded
 
 
-def _bulk_upsert(
-    client: OpenSearch, chunks: List[Dict]
-) -> Tuple[int, int]:
+def _bulk_upsert(client: OpenSearch, chunks: List[Dict]) -> Tuple[int, int]:
     """
     Bulk upsert into OpenSearch.
     doc_id is deterministic → re-running is safe (idempotent).
@@ -122,45 +117,48 @@ def _bulk_upsert(
 
         doc_id = f"{c['arxiv_id']}_{c['chunk_type']}_{c['chunk_index']}"
 
-        actions.append({
-            "_op_type": "index",
-            "_index":   OPENSEARCH_INDEX,
-            "_id":      doc_id,
-            "_source":  {
-                # Paper identity (on every chunk for citation)
-                "arxiv_id":          c.get("arxiv_id", ""),
-                "title":             c.get("title", ""),
-                "authors":           c.get("authors", []),
-                "abstract":          c.get("abstract", ""),
-                "categories":        c.get("categories", []),
-                "published_date":    c.get("published_date", ""),
-                "pdf_url":           c.get("pdf_url", ""),
-                # Chunk fields
-                "chunk_text":        c.get("chunk_text", ""),
-                "chunk_type":        c.get("chunk_type", ""),
-                "section":           c.get("section", ""),
-                "chunk_index":       c.get("chunk_index", 0),
-                "code_language":     c.get("code_language", ""),
-                # Enrichment
-                "has_full_pdf":      c.get("has_full_pdf", False),
-                "topics":            c.get("topics", []),
-                "key_techniques":    c.get("key_techniques", []),
-                "summary":           c.get("summary", ""),
-                "novelty_score":     c.get("novelty_score", 0),
-                "practical_score":   c.get("practical_score", 0),
-                "contribution_type": c.get("contribution_type", ""),
-                "code_available":    c.get("code_available", False),
-                "ingested_at":       c.get("ingested_at", ""),
-                # Vector
-                "embedding":         c["embedding"],
-            },
-        })
+        actions.append(
+            {
+                "_op_type": "index",
+                "_index": OPENSEARCH_INDEX,
+                "_id": doc_id,
+                "_source": {
+                    # Paper identity (on every chunk for citation)
+                    "arxiv_id": c.get("arxiv_id", ""),
+                    "title": c.get("title", ""),
+                    "authors": c.get("authors", []),
+                    "abstract": c.get("abstract", ""),
+                    "categories": c.get("categories", []),
+                    "published_date": c.get("published_date", ""),
+                    "pdf_url": c.get("pdf_url", ""),
+                    # Chunk fields
+                    "chunk_text": c.get("chunk_text", ""),
+                    "chunk_type": c.get("chunk_type", ""),
+                    "section": c.get("section", ""),
+                    "chunk_index": c.get("chunk_index", 0),
+                    "code_language": c.get("code_language", ""),
+                    # Enrichment
+                    "has_full_pdf": c.get("has_full_pdf", False),
+                    "topics": c.get("topics", []),
+                    "key_techniques": c.get("key_techniques", []),
+                    "summary": c.get("summary", ""),
+                    "novelty_score": c.get("novelty_score", 0),
+                    "practical_score": c.get("practical_score", 0),
+                    "contribution_type": c.get("contribution_type", ""),
+                    "code_available": c.get("code_available", False),
+                    "ingested_at": c.get("ingested_at", ""),
+                    # Vector
+                    "embedding": c["embedding"],
+                },
+            }
+        )
 
     if not actions:
         return 0, len(chunks)
 
     success, errors = helpers.bulk(
-        client, actions,
+        client,
+        actions,
         chunk_size=100,
         request_timeout=60,
         raise_on_error=False,

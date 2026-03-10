@@ -1,8 +1,8 @@
 """Unit tests for agent logic — no external services needed."""
 
+import os
 import re
 import sys
-import os
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "agent"))
 
@@ -12,6 +12,7 @@ class TestDetectLevel:
 
     def _detect_level(self, question):
         from main import _detect_level
+
         return _detect_level(question)
 
     def test_beginner_detected(self):
@@ -21,14 +22,13 @@ class TestDetectLevel:
         assert self._detect_level("How do I build a simple chatbot?") == "beginner"
 
     def test_advanced_detected(self):
-        assert self._detect_level(
-            "How do I tune HNSW ef_search and compare ndcg@10 with cross-encoder reranking?"
-        ) == "advanced"
+        assert (
+            self._detect_level("How do I tune HNSW ef_search and compare ndcg@10 with cross-encoder reranking?")
+            == "advanced"
+        )
 
     def test_intermediate_default(self):
-        assert self._detect_level(
-            "I want to add semantic search to my document pipeline"
-        ) == "intermediate"
+        assert self._detect_level("I want to add semantic search to my document pipeline") == "intermediate"
 
 
 class TestValidateAction:
@@ -36,6 +36,7 @@ class TestValidateAction:
 
     def _validate(self, raw, step, used):
         from main import _validate_action
+
         return _validate_action(raw, step, used)
 
     def test_exact_match(self):
@@ -60,8 +61,12 @@ class TestValidateAction:
     def test_garbage_input_fallback(self):
         result = self._validate("asdfghjkl", 0, set())
         assert result in [
-            "recommend_techniques", "find_similar_problems", "compare_approaches",
-            "semantic_search", "search_by_section", "get_paper_detail",
+            "recommend_techniques",
+            "find_similar_problems",
+            "compare_approaches",
+            "semantic_search",
+            "search_by_section",
+            "get_paper_detail",
         ]
 
 
@@ -70,6 +75,7 @@ class TestDetectSection:
 
     def _detect_section(self, question):
         from main import _detect_section
+
         return _detect_section(question)
 
     def test_code_section(self):
@@ -90,6 +96,7 @@ class TestExtractArxivId:
 
     def _extract(self, text):
         from main import _extract_arxiv_id
+
         return _extract_arxiv_id(text)
 
     def test_standard_id(self):
@@ -107,6 +114,7 @@ class TestHallucinationGuard:
 
     def _guard(self, answer, evidence):
         from main import _hallucination_guard
+
         return _hallucination_guard(answer, evidence)
 
     def test_grounded_answer_unchanged(self):

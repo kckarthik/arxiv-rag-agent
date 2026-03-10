@@ -16,14 +16,14 @@ Every chunk carries full paper metadata so any chunk can be cited.
 80-token overlap chosen because research sentences are long.
 """
 
+import logging
 import os
 import re
-import logging
-from typing import List, Dict, Any
+from typing import Any, Dict, List
 
 log = logging.getLogger(__name__)
 
-CHUNK_SIZE    = int(os.getenv("CHUNK_SIZE", "512"))
+CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "512"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "80"))
 
 # Section processing order — methodology first for your use case
@@ -71,7 +71,7 @@ def _chunk_paper(paper: Dict) -> List[Dict]:
     sections = paper.get("sections", {})
     for section_name in SECTION_ORDER:
         if section_name == "abstract":
-            continue   # already done above
+            continue  # already done above
         text = sections.get(section_name, "").strip()
         if len(text) < 100:
             continue
@@ -84,13 +84,15 @@ def _chunk_paper(paper: Dict) -> List[Dict]:
         md = table.get("markdown", "").strip()
         if len(md) < 20:
             continue
-        chunks.append({
-            **_meta(paper),
-            "chunk_text":  f"[TABLE]\n{md}",
-            "chunk_type":  "table",
-            "section":     "table",
-            "chunk_index": idx,
-        })
+        chunks.append(
+            {
+                **_meta(paper),
+                "chunk_text": f"[TABLE]\n{md}",
+                "chunk_type": "table",
+                "section": "table",
+                "chunk_index": idx,
+            }
+        )
         idx += 1
 
     # ── 4. Code blocks (1 chunk per block, never split) ───────────
@@ -98,26 +100,30 @@ def _chunk_paper(paper: Dict) -> List[Dict]:
         text = block.get("chunk_text", "")
         if len(text) < 30:
             continue
-        chunks.append({
-            **_meta(paper),
-            "chunk_text":    text,
-            "chunk_type":    "code",
-            "section":       "code",
-            "chunk_index":   idx,
-            "code_language": block.get("language", "unknown"),
-        })
+        chunks.append(
+            {
+                **_meta(paper),
+                "chunk_text": text,
+                "chunk_type": "code",
+                "section": "code",
+                "chunk_index": idx,
+                "code_language": block.get("language", "unknown"),
+            }
+        )
         idx += 1
 
     # ── 5. Figure captions (batched into one chunk) ───────────────
     captions = paper.get("figure_captions", [])
     if captions:
-        chunks.append({
-            **_meta(paper),
-            "chunk_text":  "[FIGURES]\n" + "\n".join(captions),
-            "chunk_type":  "figure",
-            "section":     "figures",
-            "chunk_index": idx,
-        })
+        chunks.append(
+            {
+                **_meta(paper),
+                "chunk_text": "[FIGURES]\n" + "\n".join(captions),
+                "chunk_type": "figure",
+                "section": "figures",
+                "chunk_index": idx,
+            }
+        )
         idx += 1
 
     # ── 6. Full text sliding window (safety net) ──────────────────
@@ -151,22 +157,22 @@ def _chunk_paper(paper: Dict) -> List[Dict]:
     return chunks
 
 
-def _split_section(
-    text: str, section: str, paper: Dict, start_idx: int
-) -> List[Dict]:
+def _split_section(text: str, section: str, paper: Dict, start_idx: int) -> List[Dict]:
     """
     Split section text into chunks.
     Respects paragraph boundaries — never splits mid-sentence.
     Uses 80-token overlap to preserve context at boundaries.
     """
     if _tokens(text) <= CHUNK_SIZE:
-        return [{
-            **_meta(paper),
-            "chunk_text":  text,
-            "chunk_type":  "section",
-            "section":     section,
-            "chunk_index": start_idx,
-        }]
+        return [
+            {
+                **_meta(paper),
+                "chunk_text": text,
+                "chunk_type": "section",
+                "section": section,
+                "chunk_index": start_idx,
+            }
+        ]
 
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
     chunks = []
@@ -183,9 +189,7 @@ def _split_section(
             for sent in sentences:
                 st = _tokens(sent)
                 if buf_tokens + st > CHUNK_SIZE and buf:
-                    chunks.append(_section_chunk(
-                        paper, section, start_idx + offset, " ".join(buf)
-                    ))
+                    chunks.append(_section_chunk(paper, section, start_idx + offset, " ".join(buf)))
                     offset += 1
                     buf = _overlap(buf, CHUNK_OVERLAP) + [sent]
                     buf_tokens = sum(_tokens(p) for p in buf)
@@ -195,9 +199,7 @@ def _split_section(
             continue
 
         if buf_tokens + pt > CHUNK_SIZE and buf:
-            chunks.append(_section_chunk(
-                paper, section, start_idx + offset, "\n\n".join(buf)
-            ))
+            chunks.append(_section_chunk(paper, section, start_idx + offset, "\n\n".join(buf)))
             offset += 1
             buf = _overlap(buf, CHUNK_OVERLAP) + [para]
             buf_tokens = sum(_tokens(p) for p in buf)
@@ -206,9 +208,7 @@ def _split_section(
             buf_tokens += pt
 
     if buf:
-        chunks.append(_section_chunk(
-            paper, section, start_idx + offset, "\n\n".join(buf)
-        ))
+        chunks.append(_section_chunk(paper, section, start_idx + offset, "\n\n".join(buf)))
 
     return chunks
 
@@ -217,16 +217,14 @@ def _split_section(
 # Helpers
 # ─────────────────────────────────────────────────────────────────
 
+
 def _abstract_chunk(paper: Dict, idx: int) -> Dict:
-    text = (
-        f"Title: {paper.get('title', '')}\n\n"
-        f"Abstract: {paper.get('abstract', '')}"
-    )
+    text = f"Title: {paper.get('title', '')}\n\n" f"Abstract: {paper.get('abstract', '')}"
     return {
         **_meta(paper),
-        "chunk_text":  text,
-        "chunk_type":  "abstract",
-        "section":     "abstract",
+        "chunk_text": text,
+        "chunk_type": "abstract",
+        "section": "abstract",
         "chunk_index": idx,
     }
 
@@ -234,9 +232,9 @@ def _abstract_chunk(paper: Dict, idx: int) -> Dict:
 def _section_chunk(paper: Dict, section: str, idx: int, text: str) -> Dict:
     return {
         **_meta(paper),
-        "chunk_text":  text.strip(),
-        "chunk_type":  "section",
-        "section":     section,
+        "chunk_text": text.strip(),
+        "chunk_type": "section",
+        "section": section,
         "chunk_index": idx,
     }
 
@@ -244,22 +242,22 @@ def _section_chunk(paper: Dict, section: str, idx: int, text: str) -> Dict:
 def _meta(paper: Dict) -> Dict:
     """Shared metadata on every chunk — enables citation."""
     return {
-        "arxiv_id":          paper.get("arxiv_id", ""),
-        "title":             paper.get("title", ""),
-        "authors":           paper.get("authors", []),
-        "abstract":          paper.get("abstract", ""),
-        "categories":        paper.get("categories", []),
-        "published_date":    paper.get("published_date", ""),
-        "pdf_url":           paper.get("pdf_url", ""),
-        "has_full_pdf":      paper.get("has_full_pdf", False),
-        "topics":            paper.get("topics", []),
-        "key_techniques":    paper.get("key_techniques", []),
-        "summary":           paper.get("summary", ""),
-        "novelty_score":     paper.get("novelty_score", 0),
-        "practical_score":   paper.get("practical_score", 0),
+        "arxiv_id": paper.get("arxiv_id", ""),
+        "title": paper.get("title", ""),
+        "authors": paper.get("authors", []),
+        "abstract": paper.get("abstract", ""),
+        "categories": paper.get("categories", []),
+        "published_date": paper.get("published_date", ""),
+        "pdf_url": paper.get("pdf_url", ""),
+        "has_full_pdf": paper.get("has_full_pdf", False),
+        "topics": paper.get("topics", []),
+        "key_techniques": paper.get("key_techniques", []),
+        "summary": paper.get("summary", ""),
+        "novelty_score": paper.get("novelty_score", 0),
+        "practical_score": paper.get("practical_score", 0),
         "contribution_type": paper.get("contribution_type", ""),
-        "code_available":    paper.get("code_available", False),
-        "ingested_at":       paper.get("fetched_at", ""),
+        "code_available": paper.get("code_available", False),
+        "ingested_at": paper.get("fetched_at", ""),
     }
 
 

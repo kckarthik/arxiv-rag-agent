@@ -11,21 +11,22 @@ Two checks:
      (see agent/main.py _judge_answer)
 """
 
-import os
 import json
 import logging
+import os
+from typing import Any, Dict, List
+
 import psycopg2
 import requests
-from typing import List, Dict, Any
-from sentence_transformers import SentenceTransformer
 from opensearchpy import OpenSearch
+from sentence_transformers import SentenceTransformer
 
 log = logging.getLogger(__name__)
 
-OPENSEARCH_HOST  = os.getenv("OPENSEARCH_HOST", "opensearch")
-OPENSEARCH_PORT  = int(os.getenv("OPENSEARCH_PORT", "9200"))
+OPENSEARCH_HOST = os.getenv("OPENSEARCH_HOST", "opensearch")
+OPENSEARCH_PORT = int(os.getenv("OPENSEARCH_PORT", "9200"))
 OPENSEARCH_INDEX = os.getenv("OPENSEARCH_INDEX", "arxiv_papers")
-EMBED_MODEL      = os.getenv("EMBED_MODEL", "nomic-ai/nomic-embed-text-v1")
+EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-ai/nomic-embed-text-v1")
 PG_CONN = dict(
     host=os.getenv("POSTGRES_HOST", "postgres"),
     port=os.getenv("POSTGRES_PORT", "5432"),
@@ -72,10 +73,12 @@ def run_daily_eval(run_date: str = None, **context) -> Dict:
     """
     run_date = run_date or context.get("ds", "")
 
-    model  = SentenceTransformer(EMBED_MODEL, trust_remote_code=True)
+    model = SentenceTransformer(EMBED_MODEL, trust_remote_code=True)
     client = OpenSearch(
         hosts=[{"host": OPENSEARCH_HOST, "port": OPENSEARCH_PORT}],
-        use_ssl=False, verify_certs=False, timeout=30,
+        use_ssl=False,
+        verify_certs=False,
+        timeout=30,
     )
 
     results = []
@@ -106,10 +109,7 @@ def _eval_single(test: Dict, model: SentenceTransformer, client: OpenSearch) -> 
     """Run one test query and check if expected topics appear in top 5."""
     query = test["query"]
 
-    vec = model.encode(
-        query,
-        normalize_embeddings=True
-    ).tolist()
+    vec = model.encode(query, normalize_embeddings=True).tolist()
 
     # Hybrid search with normalized score fusion
     resp = client.search(
@@ -119,14 +119,16 @@ def _eval_single(test: Dict, model: SentenceTransformer, client: OpenSearch) -> 
             "query": {
                 "hybrid": {
                     "queries": [
-                        {"multi_match": {
-                            "query": query,
-                            "fields": ["chunk_text^3", "title^2", "topics", "key_techniques^2"]
-                        }},
+                        {
+                            "multi_match": {
+                                "query": query,
+                                "fields": ["chunk_text^3", "title^2", "topics", "key_techniques^2"],
+                            }
+                        },
                         {"knn": {"embedding": {"vector": vec, "k": 5}}},
                     ]
                 }
-            }
+            },
         },
         params={"search_pipeline": "hybrid-rrf-pipeline"},
     )
@@ -136,12 +138,16 @@ def _eval_single(test: Dict, model: SentenceTransformer, client: OpenSearch) -> 
         return {"query": query, "pass": False, "reason": "no results"}
 
     # Collect all text from top 5
-    combined_text = " ".join([
-        (h["_source"].get("chunk_text", "") +
-         " ".join(h["_source"].get("topics", [])) +
-         " ".join(h["_source"].get("key_techniques", [])))
-        for h in hits
-    ]).lower()
+    combined_text = " ".join(
+        [
+            (
+                h["_source"].get("chunk_text", "")
+                + " ".join(h["_source"].get("topics", []))
+                + " ".join(h["_source"].get("key_techniques", []))
+            )
+            for h in hits
+        ]
+    ).lower()
 
     # Check if any expected topic appears
     found_topics = [t for t in test["expected_topics"] if t.lower() in combined_text]
@@ -162,11 +168,14 @@ def _save_eval_scores(run_date: str, scores: Dict) -> None:
     conn = psycopg2.connect(**PG_CONN)
     try:
         with conn.cursor() as cur:
-            cur.execute("""
+            cur.execute(
+                """
                 UPDATE ingestion_runs
                 SET eval_scores = %s
                 WHERE run_date = %s
-            """, (json.dumps(scores), run_date))
+            """,
+                (json.dumps(scores), run_date),
+            )
         conn.commit()
     except Exception as e:
         log.error(f"Failed to save eval scores: {e}")

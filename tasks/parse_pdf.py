@@ -18,15 +18,15 @@ Extracts:
   figure_captions Figure/Table caption lines
 """
 
+import logging
 import os
 import re
-import time
-import logging
 import tempfile
-from typing import List, Dict, Any, Optional
+import time
+from typing import Any, Dict, List, Optional
 
-import requests
 import fitz  # PyMuPDF
+import requests
 
 log = logging.getLogger(__name__)
 
@@ -37,62 +37,91 @@ _SECTION_MAP = {
     "introduction": "introduction",
     "overview": "introduction",
     "motivation": "introduction",
-
     # Related work
-    "background": "related_work",       "related work": "related_work",
-    "prior work": "related_work",       "preliminaries": "related_work",
-    "literature review": "related_work","related": "related_work",
-
+    "background": "related_work",
+    "related work": "related_work",
+    "prior work": "related_work",
+    "preliminaries": "related_work",
+    "literature review": "related_work",
+    "related": "related_work",
     # Methodology — expanded to catch all naming variants
-    "method": "methodology",            "methods": "methodology",
-    "methodology": "methodology",       "approach": "methodology",
-    "model": "methodology",             "architecture": "methodology",
-    "framework": "methodology",         "proposed": "methodology",
-    "system": "methodology",            "system design": "methodology",
-    "problem formulation": "methodology","task definition": "methodology",
-    "problem statement": "methodology", "formulation": "methodology",
-    "implementation": "methodology",    "implementation details": "methodology",
-    "technical": "methodology",         "design": "methodology",
-    "algorithm": "methodology",         "network": "methodology",
-    "training": "methodology",          "pre-training": "methodology",
-    "fine-tuning": "methodology",       "fine tuning": "methodology",
-
+    "method": "methodology",
+    "methods": "methodology",
+    "methodology": "methodology",
+    "approach": "methodology",
+    "model": "methodology",
+    "architecture": "methodology",
+    "framework": "methodology",
+    "proposed": "methodology",
+    "system": "methodology",
+    "system design": "methodology",
+    "problem formulation": "methodology",
+    "task definition": "methodology",
+    "problem statement": "methodology",
+    "formulation": "methodology",
+    "implementation": "methodology",
+    "implementation details": "methodology",
+    "technical": "methodology",
+    "design": "methodology",
+    "algorithm": "methodology",
+    "network": "methodology",
+    "training": "methodology",
+    "pre-training": "methodology",
+    "fine-tuning": "methodology",
+    "fine tuning": "methodology",
     # Experiments — expanded
-    "experiment": "experiments",        "experiments": "experiments",
-    "experimental setup": "experiments","experimental": "experiments",
-    "evaluation": "experiments",        "benchmark": "experiments",
-    "dataset": "experiments",           "datasets": "experiments",
-    "data": "experiments",              "data collection": "experiments",
-    "setup": "experiments",             "settings": "experiments",
-    "baseline": "experiments",          "baselines": "experiments",
+    "experiment": "experiments",
+    "experiments": "experiments",
+    "experimental setup": "experiments",
+    "experimental": "experiments",
+    "evaluation": "experiments",
+    "benchmark": "experiments",
+    "dataset": "experiments",
+    "datasets": "experiments",
+    "data": "experiments",
+    "data collection": "experiments",
+    "setup": "experiments",
+    "settings": "experiments",
+    "baseline": "experiments",
+    "baselines": "experiments",
     "comparison": "experiments",
-
     # Results — expanded
-    "results": "results",               "findings": "results",
-    "performance": "results",           "human evaluation": "results",
-    "case study": "results",            "case studies": "results",
-    "quantitative": "results",          "qualitative": "results",
+    "results": "results",
+    "findings": "results",
+    "performance": "results",
+    "human evaluation": "results",
+    "case study": "results",
+    "case studies": "results",
+    "quantitative": "results",
+    "qualitative": "results",
     "main results": "results",
-
     # Discussion
-    "analysis": "discussion",           "discussion": "discussion",
-    "ablation": "discussion",           "ablation study": "discussion",
-    "error analysis": "discussion",     "failure": "discussion",
+    "analysis": "discussion",
+    "discussion": "discussion",
+    "ablation": "discussion",
+    "ablation study": "discussion",
+    "error analysis": "discussion",
+    "failure": "discussion",
     "failure analysis": "discussion",
-
     # Conclusion
-    "conclusion": "conclusion",         "conclusions": "conclusion",
-    "summary": "conclusion",            "future work": "conclusion",
-    "limitation": "conclusion",         "limitations": "conclusion",
-    "broader impact": "conclusion",     "societal impact": "conclusion",
-
+    "conclusion": "conclusion",
+    "conclusions": "conclusion",
+    "summary": "conclusion",
+    "future work": "conclusion",
+    "limitation": "conclusion",
+    "limitations": "conclusion",
+    "broader impact": "conclusion",
+    "societal impact": "conclusion",
     # Appendix
-    "appendix": "appendix",             "supplementary": "appendix",
-    "supplemental": "appendix",         "additional": "appendix",
-    "ethical": "appendix",              "ethics": "appendix",
-
+    "appendix": "appendix",
+    "supplementary": "appendix",
+    "supplemental": "appendix",
+    "additional": "appendix",
+    "ethical": "appendix",
+    "ethics": "appendix",
     # References
-    "references": "references",         "bibliography": "references",
+    "references": "references",
+    "bibliography": "references",
 }
 
 
@@ -106,13 +135,17 @@ def download_and_parse(papers: List[Dict], **context) -> List[Dict]:
             enriched.append({**paper, **parsed})
         except Exception as e:
             log.error(f"  Failed {paper['arxiv_id']}: {e}")
-            enriched.append({
-                **paper,
-                "has_full_pdf": False,
-                "sections": {}, "tables": [],
-                "code_blocks": [], "figure_captions": [],
-                "parse_method": "none",
-            })
+            enriched.append(
+                {
+                    **paper,
+                    "has_full_pdf": False,
+                    "sections": {},
+                    "tables": [],
+                    "code_blocks": [],
+                    "figure_captions": [],
+                    "parse_method": "none",
+                }
+            )
         time.sleep(2)  # polite ArXiv PDF rate limit
 
     ok = sum(1 for p in enriched if p.get("has_full_pdf"))
@@ -123,6 +156,7 @@ def download_and_parse(papers: List[Dict], **context) -> List[Dict]:
 # ─────────────────────────────────────────────────────────────────
 # Per-paper
 # ─────────────────────────────────────────────────────────────────
+
 
 def _process(paper: Dict) -> Dict:
     arxiv_id = paper["arxiv_id"]
@@ -153,7 +187,7 @@ def _download(url: str, dest: str) -> None:
                 for chunk in r.iter_content(8192):
                     f.write(chunk)
             return
-        except Exception as e:
+        except Exception:
             if attempt == 2:
                 raise
             time.sleep(5 * (attempt + 1))
@@ -165,14 +199,15 @@ def _download(url: str, dest: str) -> None:
 # This is the cleanest path — handles 90% of ArXiv PDFs
 # ─────────────────────────────────────────────────────────────────
 
+
 def _parse_docling(tmp: str) -> Optional[Dict]:
     try:
-        from docling.document_converter import DocumentConverter
         from docling.datamodel.pipeline_options import PdfPipelineOptions
+        from docling.document_converter import DocumentConverter
 
         opts = PdfPipelineOptions()
-        opts.do_ocr = True               # handles scanned PDFs internally
-        opts.do_table_structure = True   # proper table extraction
+        opts.do_ocr = True  # handles scanned PDFs internally
+        opts.do_table_structure = True  # proper table extraction
 
         converter = DocumentConverter()
         result = converter.convert(tmp)
@@ -204,6 +239,7 @@ def _parse_docling(tmp: str) -> Optional[Dict]:
 # Each page checked independently — mixed PDFs handled correctly
 # ─────────────────────────────────────────────────────────────────
 
+
 def _parse_pymupdf(tmp: str) -> Dict:
     doc = fitz.open(tmp)
     pages = []
@@ -221,7 +257,7 @@ def _parse_pymupdf(tmp: str) -> Dict:
         "has_full_pdf": True,
         "full_text": md,
         "sections": _extract_sections(md),
-        "tables": [],           # no table structure from PyMuPDF
+        "tables": [],  # no table structure from PyMuPDF
         "code_blocks": _extract_code_blocks(md),
         "figure_captions": _extract_figure_captions(md),
         "parse_method": "pymupdf+easyocr",
@@ -231,8 +267,8 @@ def _parse_pymupdf(tmp: str) -> Dict:
 def _ocr_page(page) -> str:
     """Render PDF page as image → EasyOCR."""
     try:
-        import numpy as np
         import easyocr
+        import numpy as np
 
         # 2× zoom for better OCR accuracy
         pix = page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0))
@@ -250,6 +286,7 @@ def _ocr_page(page) -> str:
 # Content extraction helpers
 # ─────────────────────────────────────────────────────────────────
 
+
 def _extract_sections(md: str) -> Dict[str, str]:
     """Split markdown into canonical named sections."""
     bucket: Dict[str, str] = {}
@@ -265,10 +302,7 @@ def _extract_sections(md: str) -> Dict[str, str]:
                 buf = []
             # Strip numbering: "3.1 Methodology" → "methodology"
             header = re.sub(r"^[\d\.ivxIVX]+\s*", "", m.group(1)).strip().lower()
-            current = next(
-                (v for k, v in _SECTION_MAP.items() if k in header),
-                "other"
-            )
+            current = next((v for k, v in _SECTION_MAP.items() if k in header), "other")
         else:
             buf.append(line)
 
@@ -290,21 +324,20 @@ def _extract_code_blocks(md: str) -> List[Dict]:
         lang = m.group(1).lower() or "unknown"
         code = m.group(2).strip()
         if len(code) > 30:  # skip trivial snippets
-            blocks.append({
-                "language": lang,
-                "code": code,
-                "lines": len(code.split("\n")),
-                "chunk_text": f"[CODE:{lang.upper()}]\n```{lang}\n{code}\n```"
-            })
+            blocks.append(
+                {
+                    "language": lang,
+                    "code": code,
+                    "lines": len(code.split("\n")),
+                    "chunk_text": f"[CODE:{lang.upper()}]\n```{lang}\n{code}\n```",
+                }
+            )
     return blocks
 
 
 def _extract_figure_captions(md: str) -> List[str]:
     """Extract Figure/Table caption lines."""
-    pattern = re.compile(
-        r"(?:Figure|Fig\.|Table)\s+\d+[:\.]?\s+(.+?)(?:\n|$)",
-        re.IGNORECASE
-    )
+    pattern = re.compile(r"(?:Figure|Fig\.|Table)\s+\d+[:\.]?\s+(.+?)(?:\n|$)", re.IGNORECASE)
     return [m.group(0).strip() for m in pattern.finditer(md) if len(m.group(0)) > 10]
 
 

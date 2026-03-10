@@ -28,23 +28,23 @@ Tools (6):
   get_paper_detail        full paper info by arxiv_id
 """
 
+import json
+import logging
 import os
 import re
-import json
+import threading
 import time
 import uuid
-import logging
-import threading
-from typing import List, Dict, Any, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-import requests
 import psycopg2
 import psycopg2.pool
+import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
 from opensearchpy import OpenSearch
-from sentence_transformers import SentenceTransformer, CrossEncoder
+from pydantic import BaseModel
+from sentence_transformers import CrossEncoder, SentenceTransformer
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
@@ -52,19 +52,19 @@ log = logging.getLogger(__name__)
 # ─────────────────────────────────────────────────────────────────
 # Config
 # ─────────────────────────────────────────────────────────────────
-OPENSEARCH_HOST  = os.getenv("OPENSEARCH_HOST", "opensearch")
-OPENSEARCH_PORT  = int(os.getenv("OPENSEARCH_PORT", "9200"))
+OPENSEARCH_HOST = os.getenv("OPENSEARCH_HOST", "opensearch")
+OPENSEARCH_PORT = int(os.getenv("OPENSEARCH_PORT", "9200"))
 OPENSEARCH_INDEX = os.getenv("OPENSEARCH_INDEX", "arxiv_papers")
-OLLAMA_HOST      = os.getenv("OLLAMA_HOST", "ollama")
-OLLAMA_PORT      = os.getenv("OLLAMA_PORT", "11434")
-CHAT_MODEL       = os.getenv("CHAT_MODEL", "qwen2.5:1.5b")
-EMBED_MODEL      = os.getenv("EMBED_MODEL", "nomic-ai/nomic-embed-text-v1")
-RERANK_MODEL     = os.getenv("RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2")
-OLLAMA_URL       = f"http://{OLLAMA_HOST}:{OLLAMA_PORT}"
-MAX_REACT_STEPS  = int(os.getenv("MAX_REACT_STEPS", "5"))
-MIN_REACT_STEPS  = int(os.getenv("MIN_REACT_STEPS", "2"))
-RECALL_TOP_K     = int(os.getenv("RECALL_TOP_K", "20"))
-RERANK_TOP_K     = int(os.getenv("RERANK_TOP_K", "8"))
+OLLAMA_HOST = os.getenv("OLLAMA_HOST", "ollama")
+OLLAMA_PORT = os.getenv("OLLAMA_PORT", "11434")
+CHAT_MODEL = os.getenv("CHAT_MODEL", "qwen2.5:1.5b")
+EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-ai/nomic-embed-text-v1")
+RERANK_MODEL = os.getenv("RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2")
+OLLAMA_URL = f"http://{OLLAMA_HOST}:{OLLAMA_PORT}"
+MAX_REACT_STEPS = int(os.getenv("MAX_REACT_STEPS", "5"))
+MIN_REACT_STEPS = int(os.getenv("MIN_REACT_STEPS", "2"))
+RECALL_TOP_K = int(os.getenv("RECALL_TOP_K", "20"))
+RERANK_TOP_K = int(os.getenv("RERANK_TOP_K", "8"))
 
 # ─────────────────────────────────────────────────────────────────
 # App + models (loaded once at startup)
@@ -74,13 +74,12 @@ app = FastAPI(
     description="Describe your ML project — get technique recommendations from research papers",
     version="1.0.0",
 )
-app.add_middleware(CORSMiddleware, allow_origins=["*"],
-                   allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
-embed_model:  Optional[SentenceTransformer] = None
-rerank_model: Optional[CrossEncoder]        = None
-os_client:    Optional[OpenSearch]          = None
-db_pool:      Optional[psycopg2.pool.SimpleConnectionPool] = None
+embed_model: Optional[SentenceTransformer] = None
+rerank_model: Optional[CrossEncoder] = None
+os_client: Optional[OpenSearch] = None
+db_pool: Optional[psycopg2.pool.SimpleConnectionPool] = None
 
 
 @app.on_event("startup")
@@ -99,13 +98,19 @@ async def startup():
 
     os_client = OpenSearch(
         hosts=[{"host": OPENSEARCH_HOST, "port": OPENSEARCH_PORT}],
-        http_compress=True, use_ssl=False, verify_certs=False, timeout=30,
+        http_compress=True,
+        use_ssl=False,
+        verify_certs=False,
+        timeout=30,
     )
 
     db_pool = psycopg2.pool.SimpleConnectionPool(
-        1, 10,
-        host=os.getenv("POSTGRES_HOST"), port=os.getenv("POSTGRES_PORT"),
-        dbname=os.getenv("POSTGRES_DB"), user=os.getenv("POSTGRES_USER"),
+        1,
+        10,
+        host=os.getenv("POSTGRES_HOST"),
+        port=os.getenv("POSTGRES_PORT"),
+        dbname=os.getenv("POSTGRES_DB"),
+        user=os.getenv("POSTGRES_USER"),
         password=os.getenv("POSTGRES_PASSWORD"),
     )
     log.info("Agent API ready.")
@@ -134,11 +139,11 @@ class ChatResponse(BaseModel):
 TOOLS = {
     "recommend_techniques": "Find specific techniques from papers that solve the user's exact problem. PRIMARY tool.",
     "find_similar_problems": "Find papers where researchers faced a similar problem. Searches methodology + results sections.",
-    "compare_approaches":    "Compare two approaches or techniques head-to-head using paper evidence.",
-    "semantic_search":       "General semantic search across all papers. Fallback when other tools don't apply.",
-    "search_by_section":     "Search within a specific section: methodology, results, code, or conclusion.",
-    "get_paper_detail":      "Get full details of a paper by arxiv_id. Use when user asks about a specific paper.",
-    "CONCLUDE":              "Stop reasoning and synthesise the final answer. Use after MIN 2 tool calls.",
+    "compare_approaches": "Compare two approaches or techniques head-to-head using paper evidence.",
+    "semantic_search": "General semantic search across all papers. Fallback when other tools don't apply.",
+    "search_by_section": "Search within a specific section: methodology, results, code, or conclusion.",
+    "get_paper_detail": "Get full details of a paper by arxiv_id. Use when user asks about a specific paper.",
+    "CONCLUDE": "Stop reasoning and synthesise the final answer. Use after MIN 2 tool calls.",
 }
 
 
@@ -189,10 +194,11 @@ async def chat(req: ChatRequest):
 # ReAct Loop — hand-written, robust to 1.5b model quirks
 # ─────────────────────────────────────────────────────────────────
 
+
 def _react_loop(question: str) -> Tuple[List[Dict], List[Dict]]:
     evidence: List[Dict] = []
-    trace: List[Dict]    = []
-    used: set            = set()
+    trace: List[Dict] = []
+    used: set = set()
 
     for step in range(MAX_REACT_STEPS):
         # LLM decides next action
@@ -223,18 +229,15 @@ def _decide_action(
 ) -> str:
     """Ask qwen2.5:1.5b which tool to use next. Keep prompt SHORT."""
 
-    tools_list = "\n".join([
-        f"- {name}: {desc}"
-        for name, desc in TOOLS.items()
-        if name != "CONCLUDE" or step >= MIN_REACT_STEPS
-    ])
+    tools_list = "\n".join(
+        [f"- {name}: {desc}" for name, desc in TOOLS.items() if name != "CONCLUDE" or step >= MIN_REACT_STEPS]
+    )
 
     evidence_summary = ""
     if evidence:
-        evidence_summary = "What I found so far:\n" + "\n".join([
-            f"  Step {e['step']}: used {e['tool']}"
-            for e in evidence
-        ])
+        evidence_summary = "What I found so far:\n" + "\n".join(
+            [f"  Step {e['step']}: used {e['tool']}" for e in evidence]
+        )
 
     prompt = f"""You are deciding which research tool to call next.
 
@@ -270,9 +273,9 @@ def _validate_action(raw: str, step: int, used: set) -> str:
     for t in valid:
         if t.lower() == cleaned:
             if t == "CONCLUDE" and step < MIN_REACT_STEPS:
-                return _next_unused(used)   # Case 3
+                return _next_unused(used)  # Case 3
             if t in used and t != "CONCLUDE":
-                return _next_unused(used)   # Case 4
+                return _next_unused(used)  # Case 4
             return t
 
     # Case 2: partial match
@@ -312,6 +315,7 @@ def _next_unused(used: set) -> str:
 # Tool implementations
 # ─────────────────────────────────────────────────────────────────
 
+
 def _execute_tool(tool: str, question: str) -> Tuple[Any, int]:
     start = time.time()
     try:
@@ -343,24 +347,27 @@ def _recommend_techniques(query: str) -> List[Dict]:
     This is the primary tool — finds "what technique solves this".
     """
     vec = _embed(query)
-    resp = os_client.search(index=OPENSEARCH_INDEX, body={
-        "size": RECALL_TOP_K,
-        "query": {
-            "hybrid": {
-                "queries": [
-                    {"multi_match": {
-                        "query": query,
-                        "fields": ["chunk_text^3", "key_techniques^3",
-                                   "title^2", "topics^2"],
-                    }},
-                    {"knn": {"embedding": {"vector": vec, "k": RECALL_TOP_K}}},
-                ],
-            }
+    resp = os_client.search(
+        index=OPENSEARCH_INDEX,
+        body={
+            "size": RECALL_TOP_K,
+            "query": {
+                "hybrid": {
+                    "queries": [
+                        {
+                            "multi_match": {
+                                "query": query,
+                                "fields": ["chunk_text^3", "key_techniques^3", "title^2", "topics^2"],
+                            }
+                        },
+                        {"knn": {"embedding": {"vector": vec, "k": RECALL_TOP_K}}},
+                    ],
+                }
+            },
+            "post_filter": {"terms": {"section": ["methodology", "results", "conclusion"]}},
         },
-        "post_filter": {
-            "terms": {"section": ["methodology", "results", "conclusion"]}
-        },
-    }, params={"search_pipeline": "hybrid-rrf-pipeline"})
+        params={"search_pipeline": "hybrid-rrf-pipeline"},
+    )
     results = _format(resp)
     return _rerank(query, results)
 
@@ -368,96 +375,111 @@ def _recommend_techniques(query: str) -> List[Dict]:
 def _find_similar_problems(query: str) -> List[Dict]:
     """Search methodology + results for papers with similar problem setups."""
     vec = _embed(query)
-    resp = os_client.search(index=OPENSEARCH_INDEX, body={
-        "size": RECALL_TOP_K,
-        "query": {
-            "hybrid": {
-                "queries": [
-                    {"multi_match": {"query": query,
-                                     "fields": ["chunk_text^2", "title^2"]}},
-                    {"knn": {"embedding": {"vector": vec, "k": RECALL_TOP_K}}},
-                ],
-            }
+    resp = os_client.search(
+        index=OPENSEARCH_INDEX,
+        body={
+            "size": RECALL_TOP_K,
+            "query": {
+                "hybrid": {
+                    "queries": [
+                        {"multi_match": {"query": query, "fields": ["chunk_text^2", "title^2"]}},
+                        {"knn": {"embedding": {"vector": vec, "k": RECALL_TOP_K}}},
+                    ],
+                }
+            },
+            "post_filter": {"terms": {"section": ["methodology", "results", "experiments"]}},
         },
-        "post_filter": {
-            "terms": {"section": ["methodology", "results", "experiments"]}
-        },
-    }, params={"search_pipeline": "hybrid-rrf-pipeline"})
+        params={"search_pipeline": "hybrid-rrf-pipeline"},
+    )
     return _rerank(query, _format(resp))
 
 
 def _compare_approaches(query: str) -> List[Dict]:
     """Find papers comparing or ablating different approaches."""
     vec = _embed(query)
-    resp = os_client.search(index=OPENSEARCH_INDEX, body={
-        "size": RECALL_TOP_K,
-        "query": {
-            "hybrid": {
-                "queries": [
-                    {"multi_match": {"query": query,
-                                     "fields": ["chunk_text^2", "title^2"]}},
-                    {"knn": {"embedding": {"vector": vec, "k": RECALL_TOP_K}}},
-                ],
-            }
+    resp = os_client.search(
+        index=OPENSEARCH_INDEX,
+        body={
+            "size": RECALL_TOP_K,
+            "query": {
+                "hybrid": {
+                    "queries": [
+                        {"multi_match": {"query": query, "fields": ["chunk_text^2", "title^2"]}},
+                        {"knn": {"embedding": {"vector": vec, "k": RECALL_TOP_K}}},
+                    ],
+                }
+            },
+            "post_filter": {"terms": {"section": ["results", "discussion", "experiments"]}},
         },
-        "post_filter": {
-            "terms": {"section": ["results", "discussion", "experiments"]}
-        },
-    }, params={"search_pipeline": "hybrid-rrf-pipeline"})
+        params={"search_pipeline": "hybrid-rrf-pipeline"},
+    )
     return _rerank(query, _format(resp))
 
 
 def _semantic_search(query: str) -> List[Dict]:
     """General hybrid kNN + BM25 across all sections."""
     vec = _embed(query)
-    resp = os_client.search(index=OPENSEARCH_INDEX, body={
-        "size": RECALL_TOP_K,
-        "query": {
-            "hybrid": {
-                "queries": [
-                    {"multi_match": {"query": query,
-                                     "fields": ["chunk_text^3", "title^2",
-                                                "abstract", "topics",
-                                                "key_techniques^2"]}},
-                    {"knn": {"embedding": {"vector": vec, "k": RECALL_TOP_K}}},
-                ],
-            }
+    resp = os_client.search(
+        index=OPENSEARCH_INDEX,
+        body={
+            "size": RECALL_TOP_K,
+            "query": {
+                "hybrid": {
+                    "queries": [
+                        {
+                            "multi_match": {
+                                "query": query,
+                                "fields": ["chunk_text^3", "title^2", "abstract", "topics", "key_techniques^2"],
+                            }
+                        },
+                        {"knn": {"embedding": {"vector": vec, "k": RECALL_TOP_K}}},
+                    ],
+                }
+            },
         },
-    }, params={"search_pipeline": "hybrid-rrf-pipeline"})
+        params={"search_pipeline": "hybrid-rrf-pipeline"},
+    )
     return _rerank(query, _format(resp))
 
 
 def _search_by_section(query: str, section: str) -> List[Dict]:
     """Targeted search within a specific section type."""
     vec = _embed(query)
-    resp = os_client.search(index=OPENSEARCH_INDEX, body={
-        "size": RECALL_TOP_K,
-        "query": {
-            "hybrid": {
-                "queries": [
-                    {"multi_match": {"query": query,
-                                     "fields": ["chunk_text^3", "title"]}},
-                    {"knn": {"embedding": {"vector": vec, "k": RECALL_TOP_K}}},
-                ],
-            }
+    resp = os_client.search(
+        index=OPENSEARCH_INDEX,
+        body={
+            "size": RECALL_TOP_K,
+            "query": {
+                "hybrid": {
+                    "queries": [
+                        {"multi_match": {"query": query, "fields": ["chunk_text^3", "title"]}},
+                        {"knn": {"embedding": {"vector": vec, "k": RECALL_TOP_K}}},
+                    ],
+                }
+            },
+            "post_filter": {"term": {"section": section}},
         },
-        "post_filter": {"term": {"section": section}},
-    }, params={"search_pipeline": "hybrid-rrf-pipeline"})
+        params={"search_pipeline": "hybrid-rrf-pipeline"},
+    )
     return _rerank(query, _format(resp))
 
 
 def _get_paper_detail(arxiv_id: str) -> List[Dict]:
-    resp = os_client.search(index=OPENSEARCH_INDEX, body={
-        "size": 20,
-        "query": {"term": {"arxiv_id": arxiv_id}},
-        "sort": [{"chunk_index": "asc"}],
-    })
+    resp = os_client.search(
+        index=OPENSEARCH_INDEX,
+        body={
+            "size": 20,
+            "query": {"term": {"arxiv_id": arxiv_id}},
+            "sort": [{"chunk_index": "asc"}],
+        },
+    )
     return _format(resp)
 
 
 # ─────────────────────────────────────────────────────────────────
 # Two-stage retrieval: embed → OpenSearch → reranker
 # ─────────────────────────────────────────────────────────────────
+
 
 def _embed(text: str) -> List[float]:
     """Embed query with MiniLM."""
@@ -479,7 +501,7 @@ def _rerank(query: str, results: List[Dict]) -> List[Dict]:
         return results[:RERANK_TOP_K]
 
     try:
-        pairs  = [(query, r.get("chunk_text", "")) for r in results]
+        pairs = [(query, r.get("chunk_text", "")) for r in results]
         scores = rerank_model.predict(pairs)
         ranked = sorted(zip(scores, results), key=lambda x: x[0], reverse=True)
         return [r for _, r in ranked[:RERANK_TOP_K]]
@@ -492,6 +514,7 @@ def _rerank(query: str, results: List[Dict]) -> List[Dict]:
 # Synthesis — level-aware answer generation
 # ─────────────────────────────────────────────────────────────────
 
+
 def _detect_level(question: str) -> str:
     """
     Detect user expertise from question text.
@@ -500,17 +523,49 @@ def _detect_level(question: str) -> str:
     q = question.lower()
 
     advanced_signals = [
-        "ndcg", "mrr", "precision@", "recall@", "f1", "bleu", "rouge",
-        "ablation", "hyperparameter", "fine-tun", "lora", "qlora",
-        "hnsw", "ivf", "faiss", "opensearch", "bm25",
-        "cross-encoder", "bi-encoder", "sentence-transformer",
-        "react", "chain-of-thought", "cot", "rag", "latency p99",
-        "throughput", "vllm", "quantiz", "int8", "fp16",
+        "ndcg",
+        "mrr",
+        "precision@",
+        "recall@",
+        "f1",
+        "bleu",
+        "rouge",
+        "ablation",
+        "hyperparameter",
+        "fine-tun",
+        "lora",
+        "qlora",
+        "hnsw",
+        "ivf",
+        "faiss",
+        "opensearch",
+        "bm25",
+        "cross-encoder",
+        "bi-encoder",
+        "sentence-transformer",
+        "react",
+        "chain-of-thought",
+        "cot",
+        "rag",
+        "latency p99",
+        "throughput",
+        "vllm",
+        "quantiz",
+        "int8",
+        "fp16",
     ]
     beginner_signals = [
-        "what is", "how do i", "i'm new", "just started",
-        "simple", "explain", "beginner", "i built my first",
-        "doesn't work", "not sure why", "help me understand",
+        "what is",
+        "how do i",
+        "i'm new",
+        "just started",
+        "simple",
+        "explain",
+        "beginner",
+        "i built my first",
+        "doesn't work",
+        "not sure why",
+        "help me understand",
     ]
 
     adv_count = sum(1 for s in advanced_signals if s in q)
@@ -545,13 +600,15 @@ def _synthesise(
     top_chunks = all_chunks[:RERANK_TOP_K]
 
     # Build context block
-    context_block = "\n\n---\n\n".join([
-        f"[Source {i+1}] {c.get('title', 'Unknown')} ({c.get('arxiv_id', '')})\n"
-        f"Section: {c.get('section', '')}\n"
-        f"Techniques: {', '.join(c.get('key_techniques', []))}\n"
-        f"{c.get('chunk_text', '')[:600]}"
-        for i, c in enumerate(top_chunks)
-    ])
+    context_block = "\n\n---\n\n".join(
+        [
+            f"[Source {i+1}] {c.get('title', 'Unknown')} ({c.get('arxiv_id', '')})\n"
+            f"Section: {c.get('section', '')}\n"
+            f"Techniques: {', '.join(c.get('key_techniques', []))}\n"
+            f"{c.get('chunk_text', '')[:600]}"
+            for i, c in enumerate(top_chunks)
+        ]
+    )
 
     # Level-specific instructions
     level_instructions = {
@@ -597,16 +654,19 @@ Answer:"""
     answer = _llm(prompt, temperature=0.3, max_tokens=800)
 
     # Format sources
-    sources = [{
-        "arxiv_id":      c.get("arxiv_id"),
-        "title":         c.get("title"),
-        "authors":       c.get("authors", [])[:3],
-        "section":       c.get("section"),
-        "chunk_type":    c.get("chunk_type"),
-        "key_techniques": c.get("key_techniques", []),
-        "published_date": c.get("published_date"),
-        "pdf_url":       c.get("pdf_url"),
-    } for c in top_chunks]
+    sources = [
+        {
+            "arxiv_id": c.get("arxiv_id"),
+            "title": c.get("title"),
+            "authors": c.get("authors", [])[:3],
+            "section": c.get("section"),
+            "chunk_type": c.get("chunk_type"),
+            "key_techniques": c.get("key_techniques", []),
+            "published_date": c.get("published_date"),
+            "pdf_url": c.get("pdf_url"),
+        }
+        for c in top_chunks
+    ]
 
     return answer, sources
 
@@ -615,18 +675,20 @@ Answer:"""
 # Hallucination guard
 # ─────────────────────────────────────────────────────────────────
 
+
 def _hallucination_guard(answer: str, evidence: List[Dict]) -> str:
     """
     Check every technique name mentioned in the answer
     appears in at least one source chunk.
     If not → add a caveat note.
     """
-    all_chunk_text = " ".join([
-        str(c.get("chunk_text", "")) + " " +
-        " ".join(c.get("key_techniques", []))
-        for e in evidence
-        for c in (e.get("result", []) if isinstance(e.get("result"), list) else [])
-    ]).lower()
+    all_chunk_text = " ".join(
+        [
+            str(c.get("chunk_text", "")) + " " + " ".join(c.get("key_techniques", []))
+            for e in evidence
+            for c in (e.get("result", []) if isinstance(e.get("result"), list) else [])
+        ]
+    ).lower()
 
     if not all_chunk_text.strip():
         return answer
@@ -652,6 +714,7 @@ def _hallucination_guard(answer: str, evidence: List[Dict]) -> str:
 # ─────────────────────────────────────────────────────────────────
 # LLM-as-judge (runs after response, saves score to DB)
 # ─────────────────────────────────────────────────────────────────
+
 
 def _run_judge_async(
     session_id: str,
@@ -705,14 +768,17 @@ JSON only."""
         conn = db_pool.getconn()
         try:
             with conn.cursor() as cur:
-                cur.execute("""
+                cur.execute(
+                    """
                     UPDATE chat_messages SET judge_scores = %s
                     WHERE id = (
                         SELECT id FROM chat_messages
                         WHERE session_id = %s AND role = 'assistant'
                         ORDER BY created_at DESC LIMIT 1
                     )
-                """, (json.dumps(scores), session_id))
+                """,
+                    (json.dumps(scores), session_id),
+                )
             conn.commit()
         finally:
             db_pool.putconn(conn)
@@ -725,21 +791,23 @@ JSON only."""
 # Other endpoints
 # ─────────────────────────────────────────────────────────────────
 
+
 @app.get("/digest")
 async def get_digest(limit: int = 7):
     conn = db_pool.getconn()
     try:
         with conn.cursor() as cur:
-            cur.execute("""
+            cur.execute(
+                """
                 SELECT digest_date, content, paper_count,
                        top_topics, top_techniques
                 FROM daily_digests
                 ORDER BY digest_date DESC LIMIT %s
-            """, (limit,))
+            """,
+                (limit,),
+            )
             return [
-                {"date": str(r[0]), "content": r[1],
-                 "paper_count": r[2], "top_topics": r[3],
-                 "top_techniques": r[4]}
+                {"date": str(r[0]), "content": r[1], "paper_count": r[2], "top_topics": r[3], "top_techniques": r[4]}
                 for r in cur.fetchall()
             ]
     finally:
@@ -749,33 +817,37 @@ async def get_digest(limit: int = 7):
 @app.get("/trending")
 async def trending(days: int = 7, top_k: int = 20):
     from datetime import datetime, timedelta
+
     date_from = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
-    resp = os_client.search(index=OPENSEARCH_INDEX, body={
-        "size": top_k,
-        "query": {
-            "bool": {
-                "must": [{"match_all": {}}],
-                "filter": [
-                    {"range": {"published_date": {"gte": date_from}}},
-                    {"term": {"chunk_type": "abstract"}},
-                ],
-            }
+    resp = os_client.search(
+        index=OPENSEARCH_INDEX,
+        body={
+            "size": top_k,
+            "query": {
+                "bool": {
+                    "must": [{"match_all": {}}],
+                    "filter": [
+                        {"range": {"published_date": {"gte": date_from}}},
+                        {"term": {"chunk_type": "abstract"}},
+                    ],
+                }
+            },
+            "sort": [
+                {"novelty_score": "desc"},
+                {"practical_score": "desc"},
+                {"published_date": "desc"},
+            ],
         },
-        "sort": [
-            {"novelty_score": "desc"},
-            {"practical_score": "desc"},
-            {"published_date": "desc"},
-        ],
-    })
+    )
     return [
         {
-            "arxiv_id":       h["_source"].get("arxiv_id"),
-            "title":          h["_source"].get("title"),
-            "novelty_score":  h["_source"].get("novelty_score"),
+            "arxiv_id": h["_source"].get("arxiv_id"),
+            "title": h["_source"].get("title"),
+            "novelty_score": h["_source"].get("novelty_score"),
             "practical_score": h["_source"].get("practical_score"),
             "key_techniques": h["_source"].get("key_techniques", []),
             "published_date": h["_source"].get("published_date"),
-            "summary":        h["_source"].get("summary"),
+            "summary": h["_source"].get("summary"),
         }
         for h in resp["hits"]["hits"]
     ]
@@ -787,12 +859,15 @@ async def quality_scores(days: int = 7):
     conn = db_pool.getconn()
     try:
         with conn.cursor() as cur:
-            cur.execute("""
+            cur.execute(
+                """
                 SELECT judge_scores FROM chat_messages
                 WHERE role = 'assistant'
                   AND judge_scores IS NOT NULL
                   AND created_at > NOW() - %s * INTERVAL '1 day'
-            """, (days,))
+            """,
+                (days,),
+            )
             rows = cur.fetchall()
 
         if not rows:
@@ -827,14 +902,11 @@ async def stats():
                 FROM ingestion_runs ORDER BY run_date DESC LIMIT 5
             """)
             runs = [
-                {"date": str(r[0]), "papers": r[1],
-                 "chunks": r[2], "eval": r[3], "status": r[4]}
+                {"date": str(r[0]), "papers": r[1], "chunks": r[2], "eval": r[3], "status": r[4]}
                 for r in cur.fetchall()
             ]
         index_stats = os_client.indices.stats(index=OPENSEARCH_INDEX)
-        chunk_count = (index_stats["indices"]
-                       .get(OPENSEARCH_INDEX, {})
-                       .get("total", {}).get("docs", {}).get("count", 0))
+        chunk_count = index_stats["indices"].get(OPENSEARCH_INDEX, {}).get("total", {}).get("docs", {}).get("count", 0)
         return {
             "total_papers": total_papers,
             "total_chunks": chunk_count,
@@ -863,7 +935,7 @@ async def health():
         checks["postgres"] = "ok"
     except Exception as e:
         checks["postgres"] = f"error: {e}"
-    checks["embed_model"]  = "loaded" if embed_model else "not loaded"
+    checks["embed_model"] = "loaded" if embed_model else "not loaded"
     checks["rerank_model"] = "loaded" if rerank_model else "not loaded"
     mandatory = {k: v for k, v in checks.items() if k != "rerank_model"}
     status = "healthy" if all(v in ("ok", "loaded") for v in mandatory.values()) else "degraded"
@@ -874,33 +946,41 @@ async def health():
 # Shared helpers
 # ─────────────────────────────────────────────────────────────────
 
+
 def _llm(prompt: str, temperature: float = 0.3, max_tokens: int = 500) -> str:
-    resp = requests.post(f"{OLLAMA_URL}/api/chat", json={
-        "model": CHAT_MODEL,
-        "messages": [{"role": "user", "content": prompt}],
-        "stream": False,
-        "options": {"temperature": temperature, "num_predict": max_tokens},
-    }, timeout=180)
+    resp = requests.post(
+        f"{OLLAMA_URL}/api/chat",
+        json={
+            "model": CHAT_MODEL,
+            "messages": [{"role": "user", "content": prompt}],
+            "stream": False,
+            "options": {"temperature": temperature, "num_predict": max_tokens},
+        },
+        timeout=180,
+    )
     resp.raise_for_status()
     return resp.json()["message"]["content"]
 
 
 def _format(resp: Dict) -> List[Dict]:
-    return [{
-        "arxiv_id":       h["_source"].get("arxiv_id"),
-        "title":          h["_source"].get("title"),
-        "authors":        h["_source"].get("authors", []),
-        "chunk_text":     h["_source"].get("chunk_text", ""),
-        "chunk_type":     h["_source"].get("chunk_type"),
-        "section":        h["_source"].get("section"),
-        "chunk_index":    h["_source"].get("chunk_index"),
-        "key_techniques": h["_source"].get("key_techniques", []),
-        "topics":         h["_source"].get("topics", []),
-        "published_date": h["_source"].get("published_date"),
-        "pdf_url":        h["_source"].get("pdf_url"),
-        "novelty_score":  h["_source"].get("novelty_score"),
-        "score":          h.get("_score", 0),
-    } for h in resp["hits"]["hits"]]
+    return [
+        {
+            "arxiv_id": h["_source"].get("arxiv_id"),
+            "title": h["_source"].get("title"),
+            "authors": h["_source"].get("authors", []),
+            "chunk_text": h["_source"].get("chunk_text", ""),
+            "chunk_type": h["_source"].get("chunk_type"),
+            "section": h["_source"].get("section"),
+            "chunk_index": h["_source"].get("chunk_index"),
+            "key_techniques": h["_source"].get("key_techniques", []),
+            "topics": h["_source"].get("topics", []),
+            "published_date": h["_source"].get("published_date"),
+            "pdf_url": h["_source"].get("pdf_url"),
+            "novelty_score": h["_source"].get("novelty_score"),
+            "score": h.get("_score", 0),
+        }
+        for h in resp["hits"]["hits"]
+    ]
 
 
 def _detect_section(question: str) -> str:
@@ -921,29 +1001,34 @@ def _extract_arxiv_id(text: str) -> Optional[str]:
     return m.group() if m else None
 
 
-def _save_chat(
-    session_id: str, question: str, answer: str,
-    sources: List, trace: List, user_level: str
-) -> None:
+def _save_chat(session_id: str, question: str, answer: str, sources: List, trace: List, user_level: str) -> None:
     conn = db_pool.getconn()
     try:
         with conn.cursor() as cur:
-            cur.execute("""
+            cur.execute(
+                """
                 INSERT INTO chat_sessions (session_id)
                 VALUES (%s) ON CONFLICT DO NOTHING
-            """, (session_id,))
-            cur.execute("""
+            """,
+                (session_id,),
+            )
+            cur.execute(
+                """
                 INSERT INTO chat_messages
                   (session_id, role, content, created_at)
                 VALUES (%s, 'user', %s, NOW())
-            """, (session_id, question))
-            cur.execute("""
+            """,
+                (session_id, question),
+            )
+            cur.execute(
+                """
                 INSERT INTO chat_messages
                   (session_id, role, content, sources,
                    react_trace, user_level, created_at)
                 VALUES (%s, 'assistant', %s, %s, %s, %s, NOW())
-            """, (session_id, answer,
-                  json.dumps(sources), json.dumps(trace), user_level))
+            """,
+                (session_id, answer, json.dumps(sources), json.dumps(trace), user_level),
+            )
         conn.commit()
     except Exception as e:
         log.error(f"Save chat failed: {e}")

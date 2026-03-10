@@ -16,19 +16,20 @@ Prompt is minimal — 1.5b models hallucinate with long prompts.
 JSON-only output enforced with strict parsing + fallback.
 """
 
-import os
 import json
-import time
 import logging
+import os
+import time
+from typing import Any, Dict, List
+
 import requests
-from typing import List, Dict, Any
 
 log = logging.getLogger(__name__)
 
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "ollama")
 OLLAMA_PORT = os.getenv("OLLAMA_PORT", "11434")
-CHAT_MODEL  = os.getenv("CHAT_MODEL", "qwen2.5:1.5b")
-OLLAMA_URL  = f"http://{OLLAMA_HOST}:{OLLAMA_PORT}"
+CHAT_MODEL = os.getenv("CHAT_MODEL", "qwen2.5:1.5b")
+OLLAMA_URL = f"http://{OLLAMA_HOST}:{OLLAMA_PORT}"
 
 
 def enrich_papers(papers: List[Dict], **context) -> List[Dict]:
@@ -89,8 +90,7 @@ def _call_ollama(prompt: str, retries: int = 3) -> str:
     }
     for attempt in range(retries):
         try:
-            r = requests.post(f"{OLLAMA_URL}/api/chat",
-                              json=payload, timeout=120)
+            r = requests.post(f"{OLLAMA_URL}/api/chat", json=payload, timeout=120)
             r.raise_for_status()
             return r.json()["message"]["content"]
         except Exception as e:
@@ -117,14 +117,13 @@ def _parse_response(raw: str, paper: Dict) -> Dict:
     try:
         data = json.loads(clean)
         return {
-            "summary":           str(data.get("summary", ""))[:800],
-            "topics":            [str(t) for t in data.get("topics", [])][:8],
-            "key_techniques":    [str(t) for t in data.get("key_techniques", [])][:8],
-            "novelty_score":     _clamp(data.get("novelty_score", 3)),
-            "practical_score":   _clamp(data.get("practical_score", 3)),
+            "summary": str(data.get("summary", ""))[:800],
+            "topics": [str(t) for t in data.get("topics", [])][:8],
+            "key_techniques": [str(t) for t in data.get("key_techniques", [])][:8],
+            "novelty_score": _clamp(data.get("novelty_score", 3)),
+            "practical_score": _clamp(data.get("practical_score", 3)),
             "contribution_type": str(data.get("contribution_type", "empirical")),
-            "code_available":    bool(data.get("code_available", False))
-                                 or bool(paper.get("code_blocks")),
+            "code_available": bool(data.get("code_available", False)) or bool(paper.get("code_blocks")),
         }
     except json.JSONDecodeError:
         log.warning(f"JSON parse failed for {paper.get('arxiv_id')} — using fallback")
@@ -133,13 +132,13 @@ def _parse_response(raw: str, paper: Dict) -> Dict:
 
 def _fallback(paper: Dict) -> Dict:
     return {
-        "summary":           paper.get("abstract", "")[:400],
-        "topics":            paper.get("categories", []),
-        "key_techniques":    [],
-        "novelty_score":     3,
-        "practical_score":   3,
+        "summary": paper.get("abstract", "")[:400],
+        "topics": paper.get("categories", []),
+        "key_techniques": [],
+        "novelty_score": 3,
+        "practical_score": 3,
         "contribution_type": "empirical",
-        "code_available":    bool(paper.get("code_blocks")),
+        "code_available": bool(paper.get("code_blocks")),
     }
 
 
