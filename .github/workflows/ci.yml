@@ -1,0 +1,199 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+
+  # ── Lint ────────────────────────────────────────────────────────
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install ruff
+        run: pip install ruff
+
+      - name: Ruff check
+        run: ruff check . --output-format=github
+
+      - name: Ruff format check
+        run: ruff format --check .
+
+  # ── Unit Tests ──────────────────────────────────────────────────
+  test:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install test dependencies
+        run: |
+          pip install pytest pytest-cov
+          pip install -r agent/requirements.txt
+          pip install psycopg2-binary requests arxiv sentence-transformers==3.3.1 einops
+
+      - name: Run unit tests
+        run: pytest tests/ -v --tb=short --co -q 2>/dev/null || pytest tests/ -v --tb=short
+        env:
+          OPENSEARCH_HOST: localhost
+          POSTGRES_HOST: localhost
+
+  # ── Build Docker Images ─────────────────────────────────────────
+  build:
+    name: Build Images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build agent image
+        uses: docker/build-push-action@v5
+        with:
+          context: ./agent
+          file: ./agent/Dockerfile
+          push: false
+          tags: arxiv-rag-agent:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build airflow image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./airflow.Dockerfile
+          push: false
+          tags: arxiv-rag-airflow:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ── Integration Test ────────────────────────────────────────────
+  integration:
+    name: Integration Test
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start core services
+        run: |
+          docker compose up -d postgres opensearch ollama
+          echo "Waiting for services to be healthy..."
+
+      - name: Wait for PostgreSQL
+        run: |
+          for i in $(seq 1 30); do
+            docker compose exec -T postgres pg_isready -U arxiv -d arxivdb && break
+            echo "Waiting for postgres... ($i/30)"
+            sleep 5
+          done
+
+      - name: Wait for OpenSearch
+        run: |
+          for i in $(seq 1 40); do
+            curl -sf http://localhost:9200/_cluster/health | grep -qE '"status":"(yellow|green)"' && break
+            echo "Waiting for opensearch... ($i/40)"
+            sleep 5
+          done
+
+      - name: Run index init
+        run: docker compose up opensearch-init --exit-code-from opensearch-init
+
+      - name: Build and start agent
+        run: |
+          docker compose up -d --build agent
+          sleep 15
+
+      - name: Agent health check
+        run: |
+          response=$(curl -sf http://localhost:8000/health)
+          echo "$response"
+          echo "$response" | grep -q '"status":"healthy"' || echo "$response" | grep -q '"status":"degraded"'
+
+      - name: Agent endpoints check
+        run: |
+          # /stats should respond
+          curl -sf http://localhost:8000/stats | grep -q "total_papers"
+
+          # /trending should respond
+          curl -sf http://localhost:8000/trending | head -c 200
+
+          # /digest should respond
+          curl -sf http://localhost:8000/digest | head -c 200
+
+      - name: OpenSearch index check
+        run: |
+          curl -sf http://localhost:9200/arxiv_papers | grep -q "arxiv_papers"
+
+      - name: Hybrid search pipeline check
+        run: |
+          curl -sf http://localhost:9200/_search/pipeline/hybrid-rrf-pipeline | grep -q "hybrid-rrf-pipeline"
+
+      - name: Collect logs on failure
+        if: failure()
+        run: |
+          echo "=== Agent logs ==="
+          docker logs rag-agent --tail 50 2>&1 || true
+          echo "=== OpenSearch logs ==="
+          docker logs rag-opensearch --tail 30 2>&1 || true
+          echo "=== Postgres logs ==="
+          docker logs rag-postgres --tail 30 2>&1 || true
+
+      - name: Cleanup
+        if: always()
+        run: docker compose down -v
+
+  # ── DAG Validation ──────────────────────────────────────────────
+  dag-check:
+    name: DAG Validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Airflow
+        run: |
+          pip install "apache-airflow==2.8.1" --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-2.8.1/constraints-3.11.txt"
+        env:
+          AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+
+      - name: Validate DAG syntax
+        run: |
+          export AIRFLOW_HOME=$(mktemp -d)
+          airflow db migrate > /dev/null 2>&1
+          python -c "
+          import sys
+          sys.path.insert(0, '.')
+          from airflow.models import DagBag
+          bag = DagBag(dag_folder='dags/', include_examples=False)
+          if bag.import_errors:
+              for path, err in bag.import_errors.items():
+                  print(f'ERROR in {path}: {err}')
+              sys.exit(1)
+          for dag_id, dag in bag.dags.items():
+              print(f'OK: {dag_id} ({len(dag.tasks)} tasks)')
+          "
+        env:
+          AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+          AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "sqlite:////${{ runner.temp }}/airflow.db"

@@ -1,0 +1,255 @@
+# ─────────────────────────────────────────────────────────────────
+#  ArXiv RAG Pipeline — Docker Compose
+#  7 services, no MinIO, tuned for constrained RAM
+#  OpenSearch heap: 512m (not default 1g)
+#  Model: qwen2.5:1.5b
+# ─────────────────────────────────────────────────────────────────
+
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: airflow.Dockerfile
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    AIRFLOW__SCHEDULER__SCHEDULER_ZOMBIE_TASK_THRESHOLD: "1800"
+    AIRFLOW__WEBSERVER__SECRET_KEY: "arxiv-rag-secret-key"
+    AIRFLOW__CORE__SECRET_KEY: "arxiv-rag-secret-key"
+    PYTHONPATH: /opt/airflow
+    # ── pipeline config ──────────────────────────────────────────
+    OPENSEARCH_HOST: opensearch
+    OPENSEARCH_PORT: "9200"
+    OPENSEARCH_INDEX: arxiv_papers
+    OLLAMA_HOST: ollama
+    OLLAMA_PORT: "11434"
+    CHAT_MODEL: qwen2.5:1.5b
+    EMBED_MODEL: all-MiniLM-L6-v2
+    ARXIV_CATEGORIES: "cs.LG,cs.CL,cs.AI,cs.IR"
+    ARXIV_MAX_RESULTS: "30"
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: "5432"
+    POSTGRES_DB: arxivdb
+    POSTGRES_USER: arxiv
+    POSTGRES_PASSWORD: arxiv123
+    CHUNK_SIZE: "512"
+    CHUNK_OVERLAP: "80"
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./tasks:/opt/airflow/tasks
+    - airflow_logs:/opt/airflow/logs
+  depends_on:
+    postgres:
+      condition: service_healthy
+    ollama:
+      condition: service_healthy
+
+services:
+
+  # ── OpenSearch ─────────────────────────────────────────────────
+  opensearch:
+    image: opensearchproject/opensearch:2.11.0
+    container_name: rag-opensearch
+    environment:
+      - discovery.type=single-node
+      - OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m   # constrained by 3.8GB total RAM
+      - DISABLE_SECURITY_PLUGIN=true
+      - DISABLE_INSTALL_DEMO_CONFIG=true
+    ports:
+      - "9200:9200"
+    volumes:
+      - opensearch_data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health | grep -qE 'yellow|green'"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+
+  opensearch-dashboards:
+    image: opensearchproject/opensearch-dashboards:2.11.0
+    container_name: rag-dashboards
+    ports:
+      - "5601:5601"
+    environment:
+      - OPENSEARCH_HOSTS=["http://opensearch:9200"]
+      - DISABLE_SECURITY_DASHBOARDS_PLUGIN=true
+    depends_on:
+      opensearch:
+        condition: service_healthy
+
+  # ── PostgreSQL (single DB, two schemas) ───────────────────────
+  postgres:
+    image: postgres:15-alpine
+    container_name: rag-postgres
+    environment:
+      POSTGRES_DB: arxivdb        # app DB
+      POSTGRES_USER: arxiv
+      POSTGRES_PASSWORD: arxiv123
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U arxiv -d arxivdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # NOTE: Airflow also uses this postgres but with its own DB
+  # created by airflow-init below
+
+  # ── Ollama ─────────────────────────────────────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    container_name: rag-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list > /dev/null 2>&1 || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 30s
+
+  # ── Airflow init ───────────────────────────────────────────────
+  airflow-init:
+    <<: *airflow-common
+    container_name: rag-airflow-init
+    environment:
+      <<: *airflow-env
+      # Airflow uses its own DB on the same postgres server
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        # Create airflow user if not exists
+        PGPASSWORD=arxiv123 psql -h postgres -U arxiv -d arxivdb \
+          -c "SELECT 1 FROM pg_roles WHERE rolname='airflow'" | grep -q 1 || \
+          PGPASSWORD=arxiv123 psql -h postgres -U arxiv -d arxivdb \
+          -c "CREATE USER airflow WITH PASSWORD 'airflow';"
+
+        # Create airflow DB if not exists (must be outside transaction block)
+        PGPASSWORD=arxiv123 psql -h postgres -U arxiv -d arxivdb \
+          -c "SELECT 1 FROM pg_database WHERE datname='airflow'" | grep -q 1 || \
+          PGPASSWORD=arxiv123 psql -h postgres -U arxiv -d arxivdb \
+          -c "CREATE DATABASE airflow;"
+
+        # Grant privileges on database
+        PGPASSWORD=arxiv123 psql -h postgres -U arxiv -d arxivdb \
+          -c "GRANT ALL PRIVILEGES ON DATABASE airflow TO airflow;"
+
+        # Grant CREATE on public schema inside airflow DB (required in PostgreSQL 15+)
+        PGPASSWORD=arxiv123 psql -h postgres -U arxiv -d airflow \
+          -c "GRANT ALL ON SCHEMA public TO airflow;"
+
+        airflow db migrate
+        airflow users create \
+          --username admin --password admin \
+          --firstname Admin --lastname User \
+          --role Admin --email admin@local.com
+    restart: on-failure
+
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: rag-airflow-web
+    command: webserver --workers 1 --worker-timeout 120
+    ports:
+      - "8082:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      retries: 5
+    restart: always
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: rag-airflow-scheduler
+    command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    restart: always
+
+  # ── FastAPI Agent ──────────────────────────────────────────────
+  agent:
+    build:
+      context: ./agent
+      dockerfile: Dockerfile
+    container_name: rag-agent
+    ports:
+      - "8000:8000"
+    environment:
+      OPENSEARCH_HOST: opensearch
+      OPENSEARCH_PORT: "9200"
+      OPENSEARCH_INDEX: arxiv_papers
+      OLLAMA_HOST: ollama
+      OLLAMA_PORT: "11434"
+      CHAT_MODEL: qwen2.5:1.5b
+      EMBED_MODEL: all-MiniLM-L6-v2
+      RERANK_MODEL: cross-encoder/ms-marco-MiniLM-L-6-v2
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: arxivdb
+      POSTGRES_USER: arxiv
+      POSTGRES_PASSWORD: arxiv123
+      MAX_REACT_STEPS: "5"
+      MIN_REACT_STEPS: "2"
+      RECALL_TOP_K: "20"
+      RERANK_TOP_K: "8"
+    depends_on:
+      opensearch:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    restart: always
+
+  # ── One-shot init jobs ─────────────────────────────────────────
+  opensearch-init:
+    image: curlimages/curl:latest
+    container_name: rag-opensearch-init
+    depends_on:
+      opensearch:
+        condition: service_healthy
+    volumes:
+      - ./infra/opensearch/create_index.sh:/create_index.sh
+    entrypoint: ["/bin/sh", "/create_index.sh"]
+    restart: on-failure
+
+  ollama-init:
+    image: curlimages/curl:latest
+    container_name: rag-ollama-init
+    depends_on:
+      ollama:
+        condition: service_healthy
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        echo 'Pulling qwen2.5:1.5b...' &&
+        curl -s -X POST http://ollama:11434/api/pull \
+          -H 'Content-Type: application/json' \
+          -d '{"model":"qwen2.5:1.5b"}' &&
+        echo 'Done'
+    restart: on-failure
+
+volumes:
+  opensearch_data:
+  postgres_data:
+  ollama_data:
+  airflow_logs:
